@@ -1,6 +1,6 @@
 import customtkinter as ctk
 from tkinter import filedialog, messagebox
-import json
+import configparser
 import os
 import sys
 import subprocess
@@ -12,14 +12,14 @@ from backup_manager import perform_backup, find_gbak, perform_restore
 ctk.set_appearance_mode("Light")  # Modes: "System" (standard), "Dark", "Light"
 ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark-blue"
 
-CONFIG_FILE = "config.json"
+CONFIG_FILE = "config.ini"
 
 class BackupApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
         self.title("Automatize Backup")
-        self.geometry("600x720")
+        self.geometry("560x740")
         self.resizable(False, False)
 
         # Configurar o ícone
@@ -42,14 +42,25 @@ class BackupApp(ctk.CTk):
         self.gbak_path_var = ctk.StringVar(value=config_gbak)
         self.db_user_var = ctk.StringVar(value="SYSDBA")
         self.db_pass_var = ctk.StringVar(value="admin2517")
-        self.time_1_var = ctk.StringVar(value=self.config.get("time_1", ""))
-        self.time_2_var = ctk.StringVar(value=self.config.get("time_2", ""))
-        self.time_3_var = ctk.StringVar(value=self.config.get("time_3", ""))
         self.retention_days_var = ctk.StringVar(value=str(self.config.get("retention_days", 7)))
         
-        self.time_1_var.trace_add("write", lambda *args: self._apply_time_mask(self.time_1_var))
-        self.time_2_var.trace_add("write", lambda *args: self._apply_time_mask(self.time_2_var))
-        self.time_3_var.trace_add("write", lambda *args: self._apply_time_mask(self.time_3_var))
+        # Variáveis de Dias da Semana
+        self.day_names = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"]
+        self.day_vars = {}
+        selected_days_str = self.config.get("selected_days", "")
+        selected_days = [d.strip() for d in selected_days_str.split(",")] if selected_days_str else []
+        for day in self.day_names:
+            is_selected = day in selected_days
+            self.day_vars[day] = ctk.BooleanVar(value=is_selected)
+
+        # Variáveis de horário (00:00 a 23:00)
+        self.time_vars = {}
+        selected_times_str = self.config.get("selected_times", "")
+        selected_times = [t.strip() for t in selected_times_str.split(",")] if selected_times_str else []
+        for i in range(24):
+            time_str = f"{i:02d}:00"
+            is_selected = time_str in selected_times
+            self.time_vars[time_str] = ctk.BooleanVar(value=is_selected)
 
         self.setup_ui()
         self.check_service_status()
@@ -58,14 +69,17 @@ class BackupApp(ctk.CTk):
         # O agendamento agora é feito via Tarefas do Windows
 
     def load_config(self):
+        self.config = {}
         if os.path.exists(CONFIG_FILE):
             try:
-                with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
-                    self.config = json.load(f)
+                parser = configparser.ConfigParser()
+                parser.read(CONFIG_FILE, encoding='utf-8')
+                if 'Settings' in parser:
+                    self.config = dict(parser['Settings'])
+                    if 'retention_days' in self.config:
+                        self.config['retention_days'] = int(self.config['retention_days'])
             except Exception:
                 self.config = {}
-        else:
-            self.config = {}
 
     def save_config(self):
         try:
@@ -73,26 +87,28 @@ class BackupApp(ctk.CTk):
         except ValueError:
             retention = 7
 
-        self.config = {
+        parser = configparser.ConfigParser()
+        parser['Settings'] = {
             "db_path": self.db_path_var.get(),
             "dest_path": self.dest_path_var.get(),
             "gbak_path": self.gbak_path_var.get(),
-            "time_1": self.time_1_var.get(),
-            "time_2": self.time_2_var.get(),
-            "time_3": self.time_3_var.get(),
-            "retention_days": retention,
+            "selected_days": ",".join([d for d, var in self.day_vars.items() if var.get()]),
+            "selected_times": ",".join([t for t, var in self.time_vars.items() if var.get()]),
+            "retention_days": str(retention),
         }
         with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
-            json.dump(self.config, f, indent=4)
+            parser.write(f)
+        self.config = dict(parser['Settings'])
+        self.config['retention_days'] = retention
 
     def setup_ui(self):
         # Título
-        title_label = ctk.CTkLabel(self, text="Automatize Backup", font=ctk.CTkFont(size=20, weight="bold"))
-        title_label.pack(pady=(20, 10))
+        title_label = ctk.CTkLabel(self, text="Automatize Backup", font=ctk.CTkFont(size=22, weight="bold"))
+        title_label.pack(pady=(15, 5))
 
         # Tabview
-        self.tabview = ctk.CTkTabview(self, width=550)
-        self.tabview.pack(padx=20, pady=10, fill="both", expand=True)
+        self.tabview = ctk.CTkTabview(self, width=540)
+        self.tabview.pack(padx=10, pady=5, fill="both", expand=True)
         
         self.tabview.add("Agendamento")
         self.tabview.add("Restauração")
@@ -100,76 +116,91 @@ class BackupApp(ctk.CTk):
         # --- Aba Agendamento ---
         frame = self.tabview.tab("Agendamento")
 
-        # 1. Banco de Dados
-        ctk.CTkLabel(frame, text="Caminho do Banco (.fdb):").grid(row=0, column=0, padx=10, pady=(10, 0), sticky="w")
-        db_entry = ctk.CTkEntry(frame, textvariable=self.db_path_var, width=350)
-        db_entry.grid(row=1, column=0, padx=10, pady=5)
-        db_btn = ctk.CTkButton(frame, text="Procurar", width=100, command=self.browse_db)
-        db_btn.grid(row=1, column=1, padx=10, pady=5)
-
-        # 2. Destino do Backup
-        ctk.CTkLabel(frame, text="Pasta de Destino do Backup:").grid(row=2, column=0, padx=10, pady=(10, 0), sticky="w")
-        dest_entry = ctk.CTkEntry(frame, textvariable=self.dest_path_var, width=350)
-        dest_entry.grid(row=3, column=0, padx=10, pady=5)
-        dest_btn = ctk.CTkButton(frame, text="Procurar", width=100, command=self.browse_dest)
-        dest_btn.grid(row=3, column=1, padx=10, pady=5)
-
-        # 3. Caminho gbak.exe
-        ctk.CTkLabel(frame, text="Caminho do gbak.exe:").grid(row=4, column=0, padx=10, pady=(10, 0), sticky="w")
-        gbak_entry = ctk.CTkEntry(frame, textvariable=self.gbak_path_var, width=350)
-        gbak_entry.grid(row=5, column=0, padx=10, pady=5)
-        gbak_btn = ctk.CTkButton(frame, text="Procurar", width=100, command=self.browse_gbak)
-        gbak_btn.grid(row=5, column=1, padx=10, pady=5)
-
-        # Credenciais removidas da interface e ocultas no sistema.
-
-        # 4. Retenção
-        ctk.CTkLabel(frame, text="Manter backups por (dias):").grid(row=6, column=0, padx=10, pady=(10, 0), sticky="w")
-        retention_entry = ctk.CTkEntry(frame, textvariable=self.retention_days_var, width=100)
-        retention_entry.grid(row=7, column=0, padx=10, pady=5, sticky="w")
-
-        # Status do Serviço (Novo)
-        self.service_status_frame = ctk.CTkFrame(frame, fg_color="transparent")
-        self.service_status_frame.grid(row=8, column=0, columnspan=2, pady=10, sticky="w")
+        # Grupo de Caminhos
+        paths_frame = ctk.CTkFrame(frame, fg_color="transparent")
+        paths_frame.pack(fill="x", padx=10, pady=(5, 0))
         
-        ctk.CTkLabel(self.service_status_frame, text="Status do Agendamento: ").pack(side="left", padx=(10, 0))
-        self.service_status_indicator = ctk.CTkLabel(self.service_status_frame, text="● Offline", text_color="red", font=ctk.CTkFont(weight="bold", size=14))
-        self.service_status_indicator.pack(side="left", padx=5)
+        ctk.CTkLabel(paths_frame, text="Caminho do Banco (.fdb):", font=ctk.CTkFont(weight="bold")).grid(row=0, column=0, padx=5, pady=3, sticky="w")
+        ctk.CTkEntry(paths_frame, textvariable=self.db_path_var, width=210, height=28).grid(row=0, column=1, padx=5, pady=3)
+        ctk.CTkButton(paths_frame, text="Procurar", width=70, height=28, command=self.browse_db).grid(row=0, column=2, padx=5, pady=3)
 
-        self.start_service_btn = ctk.CTkButton(self.service_status_frame, text="Iniciar Serviço", width=120, fg_color="#5cb85c", hover_color="#4cae4c", command=self.save_and_apply)
-        self.start_service_btn.pack(side="left", padx=(20, 10))
+        ctk.CTkLabel(paths_frame, text="Destino do Backup:", font=ctk.CTkFont(weight="bold")).grid(row=1, column=0, padx=5, pady=3, sticky="w")
+        ctk.CTkEntry(paths_frame, textvariable=self.dest_path_var, width=210, height=28).grid(row=1, column=1, padx=5, pady=3)
+        ctk.CTkButton(paths_frame, text="Procurar", width=70, height=28, command=self.browse_dest).grid(row=1, column=2, padx=5, pady=3)
 
-        self.stop_service_btn = ctk.CTkButton(self.service_status_frame, text="Parar Serviço", width=120, fg_color="#d9534f", hover_color="#c9302c", command=self.stop_service)
-        self.stop_service_btn.pack(side="left", padx=10)
+        ctk.CTkLabel(paths_frame, text="Caminho gbak.exe:", font=ctk.CTkFont(weight="bold")).grid(row=2, column=0, padx=5, pady=3, sticky="w")
+        ctk.CTkEntry(paths_frame, textvariable=self.gbak_path_var, width=210, height=28).grid(row=2, column=1, padx=5, pady=3)
+        ctk.CTkButton(paths_frame, text="Procurar", width=70, height=28, command=self.browse_gbak).grid(row=2, column=2, padx=5, pady=3)
 
-        # 5. Agendamento
-        time_frame = ctk.CTkFrame(frame, fg_color="transparent")
-        time_frame.grid(row=9, column=0, columnspan=2, pady=10, sticky="we")
+        # Divisor
+        ctk.CTkFrame(frame, height=2, fg_color="#d3d3d3").pack(fill="x", padx=15, pady=10)
 
-        ctk.CTkLabel(time_frame, text="Horário 1 (HH:MM):").grid(row=0, column=0, padx=10, pady=5, sticky="w")
-        t1_entry = ctk.CTkEntry(time_frame, textvariable=self.time_1_var, width=100, placeholder_text="Ex: 12:00")
-        t1_entry.grid(row=0, column=1, padx=10, pady=5, sticky="w")
-        t1_entry.bind("<FocusOut>", lambda e: self.time_1_var.set(self.auto_format_time(self.time_1_var.get())))
+        # 5. Agendamento (Dias e Horários)
+        schedule_frame = ctk.CTkFrame(frame, fg_color="transparent")
+        schedule_frame.pack(fill="both", expand=True, padx=10)
 
-        ctk.CTkLabel(time_frame, text="Horário 2 (HH:MM):").grid(row=0, column=2, padx=10, pady=5, sticky="w")
-        t2_entry = ctk.CTkEntry(time_frame, textvariable=self.time_2_var, width=100, placeholder_text="Ex: 18:00")
-        t2_entry.grid(row=0, column=3, padx=10, pady=5, sticky="w")
-        t2_entry.bind("<FocusOut>", lambda e: self.time_2_var.set(self.auto_format_time(self.time_2_var.get())))
+        # Esquerda: Dias da Semana
+        left_frame = ctk.CTkFrame(schedule_frame, fg_color="#f0f4f8", corner_radius=8)
+        left_frame.pack(side="left", fill="y", padx=(0, 10))
+        
+        ctk.CTkLabel(left_frame, text="DIAS DA SEMANA", font=ctk.CTkFont(weight="bold", size=12), text_color="#666666").pack(pady=(10, 5), padx=10, anchor="w")
 
-        ctk.CTkLabel(time_frame, text="Horário 3 (HH:MM):").grid(row=1, column=0, padx=10, pady=5, sticky="w")
-        t3_entry = ctk.CTkEntry(time_frame, textvariable=self.time_3_var, width=100, placeholder_text="Ex: 22:00")
-        t3_entry.grid(row=1, column=1, padx=10, pady=5, sticky="w")
-        t3_entry.bind("<FocusOut>", lambda e: self.time_3_var.set(self.auto_format_time(self.time_3_var.get())))
+        self.day_checkboxes = []
+        for day in self.day_names:
+            cb = ctk.CTkCheckBox(left_frame, text=day, variable=self.day_vars[day], checkbox_width=16, checkbox_height=16)
+            cb.pack(anchor="w", pady=3, padx=15)
+            self.day_checkboxes.append(cb)
+
+        # Direita: Horários
+        right_frame = ctk.CTkFrame(schedule_frame, fg_color="#f0f4f8", corner_radius=8)
+        right_frame.pack(side="left", fill="both", expand=True)
+
+        ctk.CTkLabel(right_frame, text="HORÁRIOS", font=ctk.CTkFont(weight="bold", size=12), text_color="#666666").pack(pady=(10, 5), padx=10, anchor="w")
+
+        time_grid = ctk.CTkFrame(right_frame, fg_color="transparent")
+        time_grid.pack(fill="both", expand=True, padx=5, pady=(0, 10))
+
+        self.time_checkboxes = []
+        for i in range(24):
+            time_str = f"{i:02d}:00"
+            col = i // 6
+            row = i % 6
+            cb = ctk.CTkCheckBox(time_grid, text=time_str, variable=self.time_vars[time_str], width=60, checkbox_width=16, checkbox_height=16)
+            cb.grid(row=row, column=col, padx=8, pady=3, sticky="w")
+            self.time_checkboxes.append(cb)
+
+        # Divisor
+        ctk.CTkFrame(frame, height=2, fg_color="#d3d3d3").pack(fill="x", padx=15, pady=10)
+
+        # Grupo Configurações & Status
+        config_frame = ctk.CTkFrame(frame, fg_color="transparent")
+        config_frame.pack(fill="x", padx=10)
+
+        # Esquerda: Retenção
+        ret_frame = ctk.CTkFrame(config_frame, fg_color="transparent")
+        ret_frame.pack(side="left")
+        ctk.CTkLabel(ret_frame, text="Manter backups (dias):", font=ctk.CTkFont(weight="bold")).pack(side="left", padx=5)
+        ctk.CTkEntry(ret_frame, textvariable=self.retention_days_var, width=50, height=28).pack(side="left", padx=5)
+
+        # Direita: Status
+        self.service_status_frame = ctk.CTkFrame(config_frame, fg_color="transparent")
+        self.service_status_frame.pack(side="right")
+        
+        self.service_status_indicator = ctk.CTkLabel(self.service_status_frame, text="● Offline", text_color="red", font=ctk.CTkFont(weight="bold", size=13))
+        self.service_status_indicator.pack(side="left", padx=(0, 10))
+
+        self.start_service_btn = ctk.CTkButton(self.service_status_frame, text="Iniciar", width=100, height=28, fg_color="#5cb85c", hover_color="#4cae4c", command=self.save_and_apply)
+        self.start_service_btn.pack(side="left", padx=5)
+
+        self.stop_service_btn = ctk.CTkButton(self.service_status_frame, text="Parar Serviço", width=100, height=28, fg_color="#d9534f", hover_color="#c9302c", command=self.stop_service)
+        self.stop_service_btn.pack(side="left", padx=5)
 
         # Botões de Ação
         btn_frame = ctk.CTkFrame(frame, fg_color="transparent")
-        btn_frame.grid(row=10, column=0, columnspan=2, pady=20)
+        btn_frame.pack(pady=(15, 5))
 
-        save_btn = ctk.CTkButton(btn_frame, text="Salvar Configurações", width=250, command=self.just_save)
-        save_btn.grid(row=0, column=0, padx=10, pady=10)
-
-        run_btn = ctk.CTkButton(btn_frame, text="Testar Backup Agora", width=200, command=self.run_manual_backup)
-        run_btn.grid(row=0, column=1, padx=10, pady=10)
+        self.run_btn = ctk.CTkButton(btn_frame, text="Fazer Backup Agora", width=250, height=35, command=self.run_manual_backup)
+        self.run_btn.pack(pady=10)
         
         # --- Aba Restauração ---
         restore_frame = self.tabview.tab("Restauração")
@@ -219,77 +250,26 @@ class BackupApp(ctk.CTk):
         if filename:
             self.gbak_path_var.set(filename)
 
-    def _apply_time_mask(self, var):
-        val = var.get()
-        # Evita loops recursivos se a variável for vazia
-        if not val:
-            return
-            
-        nums = ''.join(filter(str.isdigit, val))
+    def validate_selections(self):
+        has_day = any(var.get() for var in self.day_vars.values())
+        has_time = any(var.get() for var in self.time_vars.values())
         
-        if len(nums) > 4:
-            nums = nums[:4]
-            
-        if len(nums) >= 3:
-            formatted = f"{nums[:2]}:{nums[2:]}"
-        else:
-            formatted = nums
-            
-        if formatted != val:
-            var.set(formatted)
-
-    def auto_format_time(self, time_str):
-        if not time_str:
-            return time_str
-            
-        t = time_str.strip()
-        
-        # Se for formato HH:MM:SS, pega só HH:MM
-        if t.count(":") == 2:
-            parts = t.split(":")
-            t = f"{parts[0]}:{parts[1]}"
-            
-        t_nums = t.replace(":", "")
-        
-        if len(t_nums) <= 2 and t_nums.isdigit():
-            t = f"{int(t_nums):02d}:00"
-        elif len(t_nums) == 3 and t_nums.isdigit():
-            t = f"0{t_nums[0]}:{t_nums[1:]}"
-        elif len(t_nums) >= 4 and t_nums.isdigit():
-            t = f"{t_nums[:2]}:{t_nums[2:4]}"
-            
-        return t
-
-    def validate_times(self):
-        t1 = self.auto_format_time(self.time_1_var.get())
-        t2 = self.auto_format_time(self.time_2_var.get())
-        t3 = self.auto_format_time(self.time_3_var.get())
-        
-        self.time_1_var.set(t1)
-        self.time_2_var.set(t2)
-        self.time_3_var.set(t3)
-
-        import re
-        times = [t1, t2, t3]
-        
-        # Regex para formato HH:MM (00:00 a 23:59)
-        pattern = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
-        
-        for i, t in enumerate(times):
-            if t: # Se o campo não estiver vazio
-                if not pattern.match(t):
-                    messagebox.showerror("Erro", f"O Horário {i+1} ('{t}') é inválido.\n\nPor favor, verifique o formato.\nExemplo: 23:40")
-                    return False
+        if not has_day:
+            messagebox.showwarning("Aviso", "Por favor, selecione pelo menos um dia da semana para o backup.")
+            return False
+        if not has_time:
+            messagebox.showwarning("Aviso", "Por favor, selecione pelo menos um horário para o backup.")
+            return False
         return True
 
     def just_save(self):
-        if not self.validate_times():
+        if not self.validate_selections():
             return
         self.save_config()
         messagebox.showinfo("Sucesso", "Configurações salvas com sucesso!")
 
     def save_and_apply(self):
-        if not self.validate_times():
+        if not self.validate_selections():
             return
             
         self.save_config()
@@ -308,7 +288,8 @@ class BackupApp(ctk.CTk):
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             
         active = False
-        for task_name in ["FirebirdBackup_1", "FirebirdBackup_2", "FirebirdBackup_3"]:
+        task_names = [f"FirebirdBackup_{i:02d}00" for i in range(24)] + ["FirebirdBackup_1", "FirebirdBackup_2", "FirebirdBackup_3"]
+        for task_name in task_names:
             cmd = ["schtasks", "/query", "/tn", task_name]
             try:
                 result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, startupinfo=startupinfo)
@@ -324,12 +305,24 @@ class BackupApp(ctk.CTk):
             if hasattr(self, 'start_service_btn'):
                 self.start_service_btn.configure(state="disabled")
             self.update_status("Serviço Iniciado", "#008000")
+            self._toggle_ui_state("disabled")
         else:
             self.service_status_indicator.configure(text="● Offline", text_color="red")
             self.stop_service_btn.configure(state="disabled")
             if hasattr(self, 'start_service_btn'):
                 self.start_service_btn.configure(state="normal")
             self.update_status("Serviço Parado", "#cc0000")
+            self._toggle_ui_state("normal")
+
+    def _toggle_ui_state(self, state):
+        if hasattr(self, 'day_checkboxes'):
+            for cb in self.day_checkboxes:
+                cb.configure(state=state)
+        if hasattr(self, 'time_checkboxes'):
+            for cb in self.time_checkboxes:
+                cb.configure(state=state)
+        if hasattr(self, 'run_btn'):
+            self.run_btn.configure(state=state)
 
     def update_status(self, text, color="#333333"):
         self.status_label.configure(text=f"Status: {text}", text_color=color)
@@ -342,9 +335,11 @@ class BackupApp(ctk.CTk):
         threading.Thread(target=self._backup_task, daemon=True).start()
 
     def _backup_task(self):
-        import base64
-        db_user = base64.b64decode("U1lTREJB").decode()
-        db_pass = base64.b64decode("YWRtaW4yNTE3").decode()
+        from dotenv import load_dotenv
+        import os
+        load_dotenv()
+        db_user = os.getenv("DB_USER", "SYSDBA")
+        db_pass = os.getenv("DB_PASS", "masterkey")
         
         try:
             retention = int(self.retention_days_var.get())
@@ -421,9 +416,20 @@ class BackupApp(ctk.CTk):
         # Primeiro, limpar as antigas
         self.remove_windows_schedules(show_msg=False)
 
-        t1 = self.time_1_var.get()
-        t2 = self.time_2_var.get()
-        t3 = self.time_3_var.get()
+        selected_times = [t for t, var in self.time_vars.items() if var.get()]
+        
+        # Mapeamento para os dias em inglês aceitos pelo schtasks
+        day_map = {
+            "Domingo": "SUN",
+            "Segunda": "MON",
+            "Terça": "TUE",
+            "Quarta": "WED",
+            "Quinta": "THU",
+            "Sexta": "FRI",
+            "Sábado": "SAT"
+        }
+        selected_days = [day_map[d] for d, var in self.day_vars.items() if var.get()]
+        days_str = ",".join(selected_days)
 
         is_frozen = getattr(sys, 'frozen', False)
         
@@ -444,16 +450,16 @@ class BackupApp(ctk.CTk):
             run_command = f'"{pythonw_exe}" "{script_path}"'
 
         count = 0
-        for i, t in enumerate([t1, t2, t3]):
+        for t in selected_times:
             if t and len(t) == 5 and ":" in t:
-                task_name = f"FirebirdBackup_{i+1}"
+                task_name = f"FirebirdBackup_{t.replace(':', '')}"
                 
-                # schtasks /create /tn "TaskName" /tr "comando" /sc daily /st HH:MM /f
                 cmd = [
                     "schtasks", "/create",
                     "/tn", task_name,
                     "/tr", run_command,
-                    "/sc", "daily",
+                    "/sc", "weekly",
+                    "/d", days_str,
                     "/st", t,
                     "/f"
                 ]
@@ -478,7 +484,8 @@ class BackupApp(ctk.CTk):
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             
-        for task_name in ["FirebirdBackup_1", "FirebirdBackup_2", "FirebirdBackup_3"]:
+        task_names = [f"FirebirdBackup_{i:02d}00" for i in range(24)] + ["FirebirdBackup_1", "FirebirdBackup_2", "FirebirdBackup_3"]
+        for task_name in task_names:
             cmd = ["schtasks", "/delete", "/tn", task_name, "/f"]
             subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, startupinfo=startupinfo)
             

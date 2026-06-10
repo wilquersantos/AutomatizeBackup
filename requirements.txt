@@ -1,2 +1,5 @@
 customtkinter
 schedule
+dropbox
+python-dotenv
+fdb

@@ -4,6 +4,63 @@ import zipfile
 import datetime
 import shutil
 from pathlib import Path
+import dropbox
+import fdb
+import re
+from dotenv import load_dotenv
+
+# Carregar variáveis de ambiente do .env
+load_dotenv()
+
+def upload_to_dropbox(file_path, dest_folder="/Backups_Sistema"):
+    """
+    Faz o upload do arquivo para o Dropbox usando a API.
+    Retorna True se sucesso, ou False e o erro se falhar.
+    """
+    dropbox_token = os.getenv("DROPBOX_TOKEN")
+    if not dropbox_token or len(dropbox_token) < 20:
+        return False, "Token do Dropbox inválido ou não configurado no .env"
+    
+    try:
+        dbx = dropbox.Dropbox(dropbox_token, timeout=900)
+        file_name = os.path.basename(file_path)
+        dropbox_path = f"{dest_folder}/{file_name}"
+        
+        with open(file_path, "rb") as f:
+            dbx.files_upload(f.read(), dropbox_path, mode=dropbox.files.WriteMode("overwrite"))
+            
+        return True, "Enviado para o Dropbox com sucesso."
+    except Exception as e:
+        return False, f"Erro no upload: {str(e)}"
+
+def get_empresa_info(db_path, db_user, db_pass):
+    try:
+        dsn = db_path
+        if not (dsn.startswith("localhost:") or dsn.startswith("127.0.0.1:")):
+            dsn = f"localhost:{db_path}"
+        con = fdb.connect(dsn=dsn, user=db_user, password=db_pass)
+        cur = con.cursor()
+        cur.execute("SELECT FIRST 1 NOME_FANTASIA, CNPJ FROM EMPRESA")
+        row = cur.fetchone()
+        con.close()
+        
+        if row:
+            nome_fantasia = str(row[0]).strip() if row[0] else ""
+            cnpj = str(row[1]).strip() if row[1] else ""
+            
+            # Limpar caracteres não permitidos e pontuações do CNPJ
+            nome_fantasia = re.sub(r'[\\/*?:"<>|]', "", nome_fantasia).strip()
+            cnpj = re.sub(r'[^\d]', "", cnpj)
+            
+            if nome_fantasia and cnpj:
+                return f"{nome_fantasia}_{cnpj}"
+            elif nome_fantasia:
+                return nome_fantasia
+            elif cnpj:
+                return cnpj
+    except Exception as e:
+        print(f"Aviso: Nao foi possivel buscar nome da empresa no banco: {e}")
+    return ""
 
 def find_gbak():
     # 1. Tenta achar no PATH do Windows
@@ -38,7 +95,9 @@ def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_da
 
     # Nomes dos arquivos
     timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    db_name = Path(db_path).stem
+    db_name = get_empresa_info(db_path, db_user, db_pass)
+    if not db_name:
+        db_name = Path(db_path).stem
     
     # 1. Copiar o banco de dados original para um arquivo temporário
     temp_fdb_name = f"temp_copy_{db_name}_{timestamp}.fdb"
@@ -110,8 +169,15 @@ def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_da
         except Exception:
             pass # Ignorar erros na remoção de backups antigos
 
-        return True, f"Backup concluído com sucesso:\n{zip_path}"
+        # 6. Upload automático para Dropbox
+        dropbox_msg = ""
+        success_db, msg_db = upload_to_dropbox(zip_path)
+        if success_db:
+            dropbox_msg = "\n[+] " + msg_db
+        else:
+            dropbox_msg = "\n[-] Aviso Dropbox: " + msg_db
 
+        return True, f"Backup concluído com sucesso:\n{zip_path}{dropbox_msg}"
     except Exception as e:
         # Tentar limpar arquivos temporários em caso de erro
         if 'temp_fdb_path' in locals() and os.path.exists(temp_fdb_path):
