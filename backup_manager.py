@@ -11,27 +11,72 @@ from dotenv import load_dotenv
 
 # Carregar variáveis de ambiente do .env
 load_dotenv()
+try:
+    import security
+except ImportError:
+    pass # Falha suave caso não encontre o módulo de segurança
 
-def upload_to_dropbox(file_path, dest_folder="/Backups_Sistema"):
+def upload_to_dropbox(file_path, db_name, dest_folder="/Backups_Sistema"):
     """
     Faz o upload do arquivo para o Dropbox usando a API.
     Retorna True se sucesso, ou False e o erro se falhar.
     """
-    dropbox_token = os.getenv("DROPBOX_TOKEN")
-    if not dropbox_token or len(dropbox_token) < 20:
-        return False, "Token do Dropbox inválido ou não configurado no .env"
+    import base64
     
     try:
-        dbx = dropbox.Dropbox(dropbox_token, timeout=900)
+        app_key, app_secret, refresh_token = security.get_dropbox_credentials()
+        if not app_key:
+            return False, "Versão Básica: O upload para o Dropbox não está disponível nesta versão."
+    except Exception:
+        # Nenhuma leitura de .env é permitida. As chaves DEVEM estar embutidas via build.py
+        return False, "Erro de Segurança: Credenciais não embutidas. O uso de arquivos externos como .env foi removido por segurança."
+        
+    dropbox_token = None
+    
+    try:
+        # Tenta conectar usando Refresh Token (longa duração)
+        if refresh_token and app_key and app_secret:
+            dbx = dropbox.Dropbox(
+                app_key=app_key,
+                app_secret=app_secret,
+                oauth2_refresh_token=refresh_token,
+                timeout=900
+            )
+        # Tenta conectar usando Token simples (dura 4h)
+        elif dropbox_token and len(dropbox_token) > 20:
+            dbx = dropbox.Dropbox(dropbox_token, timeout=900)
+        else:
+            return False, "Credenciais do Dropbox não configuradas corretamente no .env"
+            
         file_name = os.path.basename(file_path)
         dropbox_path = f"{dest_folder}/{file_name}"
         
         with open(file_path, "rb") as f:
             dbx.files_upload(f.read(), dropbox_path, mode=dropbox.files.WriteMode("overwrite"))
             
-        return True, "Enviado para o Dropbox com sucesso."
+        # --- Limpeza de backups antigos no Dropbox (manter apenas 3 por CNPJ) ---
+        try:
+            # Lista todos os arquivos na pasta de destino no Dropbox
+            result = dbx.files_list_folder(dest_folder)
+            files = [entry for entry in result.entries if isinstance(entry, dropbox.files.FileMetadata)]
+            
+            # Filtra os arquivos que pertencem à mesma empresa (CNPJ/NOME_FANTASIA)
+            empresa_files = [f for f in files if f.name.startswith(f"{db_name}_")]
+            
+            # Ordena do mais novo para o mais velho, usando a data de modificação no servidor
+            empresa_files.sort(key=lambda x: x.server_modified, reverse=True)
+            
+            # Se houver mais de 3 arquivos dessa empresa, exclui os mais antigos
+            if len(empresa_files) > 3:
+                for old_file in empresa_files[3:]:
+                    dbx.files_delete_v2(old_file.path_lower)
+        except Exception as e_clean:
+            return True, f"Enviado para o Dropbox. (Aviso: Não foi possível limpar os antigos: {e_clean})"
+        # ---------------------------------------------------------------
+            
+        return True, "Enviado para o Dropbox com sucesso (mantendo os 3 mais recentes desta empresa)."
     except Exception as e:
-        return False, f"Erro no upload: {str(e)}"
+        return False, f"Erro no upload para o Dropbox: {str(e)}"
 
 def get_empresa_info(db_path, db_user, db_pass):
     try:
@@ -50,6 +95,7 @@ def get_empresa_info(db_path, db_user, db_pass):
             
             # Limpar caracteres não permitidos e pontuações do CNPJ
             nome_fantasia = re.sub(r'[\\/*?:"<>|]', "", nome_fantasia).strip()
+            nome_fantasia = nome_fantasia.replace(" ", "_")
             cnpj = re.sub(r'[^\d]', "", cnpj)
             
             if nome_fantasia and cnpj:
@@ -63,6 +109,11 @@ def get_empresa_info(db_path, db_user, db_pass):
     return ""
 
 def find_gbak():
+    # 0. Tenta o caminho padrão do SyndPonto
+    syndponto_path = "C:\\SyndPonto\\Firebird\\Firebird-3.0.10_64\\gbak.exe"
+    if os.path.exists(syndponto_path):
+        return syndponto_path
+
     # 1. Tenta achar no PATH do Windows
     path_gbak = shutil.which("gbak")
     if path_gbak:
@@ -81,7 +132,53 @@ def find_gbak():
                 if "gbak.exe" in (f.lower() for f in files):
                     return os.path.join(root, "gbak.exe")
                     
-    return ""
+    # Retorna o padrão hardcoded se não achar em lugar nenhum, para já vir preenchido na tela
+    return syndponto_path
+
+def validate_database(db_path, gbak_path, db_user, db_pass):
+    """
+    Executa o gfix para validar se há corrupção no banco de dados.
+    """
+    gfix_path = gbak_path.lower().replace("gbak.exe", "gfix.exe")
+    if not os.path.exists(gfix_path):
+        return True, ""
+        
+    command = [
+        gfix_path,
+        "-v", "-full",
+        "-user", db_user,
+        "-pass", db_pass,
+        db_path
+    ]
+    
+    startupinfo = None
+    if os.name == 'nt':
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+
+    try:
+        result = subprocess.run(
+            command, 
+            stdout=subprocess.PIPE, 
+            stderr=subprocess.PIPE,
+            text=True,
+            startupinfo=startupinfo
+        )
+        
+        output = (result.stdout + result.stderr).lower()
+        
+        # Se houver erro de lock (banco em uso), não podemos afirmar que está corrompido
+        if "lock conflict" in output or "object is in use" in output or "lock on database" in output:
+            return True, "Validação ignorada (banco em uso)."
+            
+        # Verifica se há menção a erros de validação ou corrupção
+        if "error" in output or "corrupt" in output or "validation errors" in output:
+            return False, f"Banco de dados possivelmente corrompido. Validação falhou.\nDetalhes do gfix:\n{result.stdout}\n{result.stderr}"
+            
+        return True, ""
+    except Exception as e:
+        # Se falhar a chamada do gfix, não impede o backup
+        return True, ""
 
 def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_days=0):
     if not all([db_path, dest_path, gbak_path, db_user, db_pass]):
@@ -89,29 +186,42 @@ def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_da
 
     if not os.path.exists(db_path):
         raise FileNotFoundError(f"Banco de dados não encontrado: {db_path}")
+        
+    # A validação será feita na cópia do banco
     
     if not os.path.exists(dest_path):
         os.makedirs(dest_path)
 
-    # Nomes dos arquivos
-    timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    db_name = get_empresa_info(db_path, db_user, db_pass)
-    if not db_name:
-        db_name = Path(db_path).stem
+    # Nomes iniciais
+    timestamp = datetime.datetime.now().strftime("%d-%m-%Y_%H-%M-%S")
+    base_stem = Path(db_path).stem
     
     # 1. Copiar o banco de dados original para um arquivo temporário
-    temp_fdb_name = f"temp_copy_{db_name}_{timestamp}.fdb"
+    temp_fdb_name = f"temp_copy_{base_stem}_{timestamp}.fdb"
     temp_fdb_path = os.path.join(dest_path, temp_fdb_name)
     
     try:
         shutil.copy2(db_path, temp_fdb_path)
     except Exception as e:
         return False, f"Erro ao copiar o banco original:\n{str(e)}"
+        
+    # --- Buscar nome da empresa usando a CÓPIA (evita erro de arquivo em uso) ---
+    db_name = get_empresa_info(temp_fdb_path, db_user, db_pass)
+    if not db_name:
+        db_name = base_stem
+        
+    # --- Nova etapa: Validação de Corrupção na cópia ---
+    is_valid, validation_msg = validate_database(temp_fdb_path, gbak_path, db_user, db_pass)
+    if not is_valid:
+        if os.path.exists(temp_fdb_path):
+            os.remove(temp_fdb_path)
+        return False, validation_msg
+    # ------------------------------------------
     
     temp_gbak_name = f"{db_name}_{timestamp}.gbak"
     temp_gbak_path = os.path.join(dest_path, temp_gbak_name)
     
-    zip_name = f"{db_name}_backup_{timestamp}.zip"
+    zip_name = f"{db_name}_{timestamp}.zip"
     zip_path = os.path.join(dest_path, zip_name)
 
     # 2. Executar gbak usando a CÓPIA do banco
@@ -161,7 +271,7 @@ def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_da
                 now = datetime.datetime.now()
                 cutoff_date = now - datetime.timedelta(days=retention_days)
                 for filename in os.listdir(dest_path):
-                    if filename.endswith(".zip") and "_backup_" in filename:
+                    if filename.endswith(".zip") and re.search(r'_\d{2}-\d{2}-\d{4}_\d{2}-\d{2}-\d{2}\.zip$', filename):
                         filepath = os.path.join(dest_path, filename)
                         file_time = datetime.datetime.fromtimestamp(os.path.getmtime(filepath))
                         if file_time < cutoff_date:
@@ -171,13 +281,55 @@ def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_da
 
         # 6. Upload automático para Dropbox
         dropbox_msg = ""
-        success_db, msg_db = upload_to_dropbox(zip_path)
+        success_db, msg_db = upload_to_dropbox(zip_path, db_name)
         if success_db:
             dropbox_msg = "\n[+] " + msg_db
         else:
             dropbox_msg = "\n[-] Aviso Dropbox: " + msg_db
 
-        return True, f"Backup concluído com sucesso:\n{zip_path}{dropbox_msg}"
+        # 7. Envio Remoto (SMTP/FTP)
+        remote_msg = ""
+        try:
+            import configparser
+            import sys
+            def get_app_dir_local():
+                if getattr(sys, 'frozen', False): return os.path.dirname(sys.executable)
+                return os.path.dirname(os.path.abspath(__file__))
+            
+            CONFIG_FILE_LOCAL = os.path.join(get_app_dir_local(), "AutoBkp", "config.ini")
+            if os.path.exists(CONFIG_FILE_LOCAL):
+                parser = configparser.ConfigParser()
+                parser.read(CONFIG_FILE_LOCAL, encoding='utf-8')
+                if 'Settings' in parser:
+                    conf = dict(parser['Settings'])
+                    if conf.get("remote_enable", "False") == "True":
+                        from remote_sender import process_remote_send
+                        
+                        remote_host = conf.get("remote_host", "")
+                        remote_user = conf.get("remote_user", "")
+                        enc_pass = conf.get("remote_pass", "")
+                        
+                        from remote_sender import unobscure_password
+                        remote_pass = unobscure_password(enc_pass)
+                        
+                        remote_split = conf.get("remote_split", "Único (Não dividir)")
+                        
+                        succ_rem, msg_rem = process_remote_send(
+                            zip_path,
+                            conf.get("remote_protocol", ""),
+                            remote_host,
+                            remote_user,
+                            remote_pass,
+                            remote_split
+                        )
+                        if succ_rem:
+                            remote_msg = "\n[+] " + msg_rem
+                        else:
+                            remote_msg = "\n[-] Falha Envio Remoto: " + msg_rem
+        except Exception as e:
+            remote_msg = f"\n[-] Erro Envio Remoto: {str(e)}"
+
+        return True, f"Backup concluído com sucesso:\n{zip_path}{dropbox_msg}{remote_msg}"
     except Exception as e:
         # Tentar limpar arquivos temporários em caso de erro
         if 'temp_fdb_path' in locals() and os.path.exists(temp_fdb_path):
@@ -217,19 +369,39 @@ def perform_restore(src_path, dest_fdb_path, gbak_path, db_user, db_pass):
                 extracted_path = gbak_to_restore
 
         # Executar gbak para restaurar (-rep)
+        final_dest = dest_fdb_path
+        if not (final_dest.startswith("localhost:") or final_dest.startswith("127.0.0.1:")):
+            final_dest = f"localhost:{final_dest}"
+            
+        startupinfo = None
+        if os.name == 'nt':
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+
+        # 1. Forçar o fechamento de conexões ativas com gfix
+        gfix_path = gbak_path.lower().replace("gbak.exe", "gfix.exe")
+        if os.path.exists(gfix_path):
+            gfix_cmd = [
+                gfix_path,
+                "-user", db_user,
+                "-pass", db_pass,
+                final_dest,
+                "-shut", "full",
+                "-force", "0"
+            ]
+            subprocess.run(gfix_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, startupinfo=startupinfo)
+            
+        # 2. Executar restauração
         command = [
             gbak_path,
             "-rep",
             "-user", db_user,
             "-pass", db_pass,
             gbak_to_restore,
-            dest_fdb_path
+            final_dest
         ]
 
-        startupinfo = None
-        if os.name == 'nt':
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+
 
         result = subprocess.run(
             command, 

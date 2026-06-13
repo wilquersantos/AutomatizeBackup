@@ -9,6 +9,7 @@ dist/
 
 # Configuração e Segredos (NUNCA SUBIR)
 .env
+.env.*
 config.ini
 config.json
 

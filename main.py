@@ -7,23 +7,35 @@ import subprocess
 import threading
 import datetime
 from backup_manager import perform_backup, find_gbak, perform_restore
+from pathlib import Path
+from logger import log_event as log
+try:
+    import security
+except ImportError:
+    pass
 
 # Configurações do tema
 ctk.set_appearance_mode("Light")  # Modes: "System" (standard), "Dark", "Light"
 ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark-blue"
 
-CONFIG_FILE = "config.ini"
+def get_app_dir():
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+CONFIG_FILE = os.path.join(get_app_dir(), "AutoBkp", "config.ini")
 
 class BackupApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
         self.title("Automatize Backup")
-        self.geometry("560x740")
+        self.geometry("580x710")
         self.resizable(False, False)
 
         # Configurar o ícone
-        icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backup-do-servidor.ico")
+        base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+        icon_path = os.path.join(base_path, "backup-do-servidor.ico")
         if os.path.exists(icon_path):
             try:
                 self.iconbitmap(icon_path)
@@ -37,11 +49,26 @@ class BackupApp(ctk.CTk):
             config_gbak = find_gbak()
 
         # --- Variáveis ---
-        self.db_path_var = ctk.StringVar(value=self.config.get("db_path", ""))
+        self.db_path_var = ctk.StringVar(value=self.config.get("db_path", "C:\\SyndPonto\\BD\\SYNDPONTO.FDB"))
         self.dest_path_var = ctk.StringVar(value=self.config.get("dest_path", ""))
         self.gbak_path_var = ctk.StringVar(value=config_gbak)
-        self.db_user_var = ctk.StringVar(value="SYSDBA")
-        self.db_pass_var = ctk.StringVar(value="admin2517")
+        
+        # Variáveis de Envio Remoto
+        self.remote_enable_var = ctk.BooleanVar(value=self.config.get("remote_enable", "False") == "True")
+        self.remote_protocol_var = ctk.StringVar(value=self.config.get("remote_protocol", "SMTP (E-mail)"))
+        self.remote_host_var = ctk.StringVar(value=self.config.get("remote_host", "smtp.gmail.com"))
+        self.remote_user_var = ctk.StringVar(value=self.config.get("remote_user", ""))
+        from remote_sender import unobscure_password
+        self.remote_pass_var = ctk.StringVar(value=unobscure_password(self.config.get("remote_pass", "")))
+        self.remote_split_var = ctk.StringVar(value=self.config.get("remote_split", "Único (Não dividir)"))
+        try:
+            db_user_val, db_pass_val = security.get_db_credentials()
+        except Exception:
+            db_user_val = "SYSDBA"
+            db_pass_val = "admin2517"
+
+        self.db_user_var = ctk.StringVar(value=db_user_val)
+        self.db_pass_var = ctk.StringVar(value=db_pass_val)
         self.retention_days_var = ctk.StringVar(value=str(self.config.get("retention_days", 7)))
         
         # Variáveis de Dias da Semana
@@ -81,13 +108,11 @@ class BackupApp(ctk.CTk):
             except Exception:
                 self.config = {}
 
-    def save_config(self):
-        try:
-            retention = int(self.retention_days_var.get())
-        except ValueError:
-            retention = 7
-
+    def save_config(self, retention=None):
+        if retention is None:
+            retention = str(self.retention_days_var.get())
         parser = configparser.ConfigParser()
+        from remote_sender import obscure_password
         parser['Settings'] = {
             "db_path": self.db_path_var.get(),
             "dest_path": self.dest_path_var.get(),
@@ -95,7 +120,17 @@ class BackupApp(ctk.CTk):
             "selected_days": ",".join([d for d, var in self.day_vars.items() if var.get()]),
             "selected_times": ",".join([t for t, var in self.time_vars.items() if var.get()]),
             "retention_days": str(retention),
+            "remote_enable": str(self.remote_enable_var.get()),
+            "remote_protocol": self.remote_protocol_var.get(),
+            "remote_host": self.remote_host_var.get(),
+            "remote_user": self.remote_user_var.get(),
+            "remote_pass": obscure_password(self.remote_pass_var.get()),
+            "remote_split": self.remote_split_var.get(),
         }
+        
+        config_dir = os.path.dirname(CONFIG_FILE)
+        os.makedirs(config_dir, exist_ok=True)
+        
         with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
             parser.write(f)
         self.config = dict(parser['Settings'])
@@ -112,6 +147,7 @@ class BackupApp(ctk.CTk):
         
         self.tabview.add("Agendamento")
         self.tabview.add("Restauração")
+        self.tabview.add("Envio Remoto")
         
         # --- Aba Agendamento ---
         frame = self.tabview.tab("Agendamento")
@@ -214,26 +250,48 @@ class BackupApp(ctk.CTk):
         src_btn = ctk.CTkButton(restore_frame, text="Procurar", width=100, command=self.browse_restore_src)
         src_btn.grid(row=1, column=1, padx=10, pady=5)
 
-        ctk.CTkLabel(restore_frame, text="2. Pasta de Destino da Restauração:").grid(row=2, column=0, padx=10, pady=(20, 0), sticky="w")
-        dest_res_entry = ctk.CTkEntry(restore_frame, textvariable=self.restore_dest_var, width=350)
-        dest_res_entry.grid(row=3, column=0, padx=10, pady=5)
-        dest_res_btn = ctk.CTkButton(restore_frame, text="Procurar", width=100, command=self.browse_restore_dest)
-        dest_res_btn.grid(row=3, column=1, padx=10, pady=5)
+        ctk.CTkLabel(restore_frame, text="Destino: O banco será restaurado automaticamente na pasta do sistema principal.", text_color="gray").grid(row=2, column=0, columnspan=2, padx=10, pady=(20, 0), sticky="w")
 
         restore_action_btn = ctk.CTkButton(restore_frame, text="Iniciar Restauração", width=250, fg_color="#d9534f", hover_color="#c9302c", command=self.run_manual_restore)
         restore_action_btn.grid(row=4, column=0, columnspan=2, pady=40)
 
+        # --- Aba Envio Remoto ---
+        remote_frame = self.tabview.tab("Envio Remoto")
+        
+        ctk.CTkCheckBox(remote_frame, text="Habilitar envio automático após o backup", variable=self.remote_enable_var).grid(row=0, column=0, columnspan=2, padx=10, pady=10, sticky="w")
+        
+        ctk.CTkLabel(remote_frame, text="Protocolo:").grid(row=1, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkOptionMenu(remote_frame, variable=self.remote_protocol_var, values=["SMTP (E-mail)", "FTP"]).grid(row=1, column=1, padx=10, pady=5, sticky="w")
+        
+        ctk.CTkLabel(remote_frame, text="Servidor (Host):").grid(row=2, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkEntry(remote_frame, textvariable=self.remote_host_var, width=250).grid(row=2, column=1, padx=10, pady=5, sticky="w")
+        
+        ctk.CTkLabel(remote_frame, text="E-mail / Usuário:").grid(row=3, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkEntry(remote_frame, textvariable=self.remote_user_var, width=250).grid(row=3, column=1, padx=10, pady=5, sticky="w")
+        
+        ctk.CTkLabel(remote_frame, text="Senha do App / FTP:").grid(row=4, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkEntry(remote_frame, textvariable=self.remote_pass_var, width=250, show="*").grid(row=4, column=1, padx=10, pady=5, sticky="w")
+        
+        ctk.CTkLabel(remote_frame, text="Dividir Arquivo:").grid(row=5, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkOptionMenu(remote_frame, variable=self.remote_split_var, values=["Único (Não dividir)", "Partes de 5 MB", "Partes de 10 MB", "Partes de 20 MB"]).grid(row=5, column=1, padx=10, pady=5, sticky="w")
+        
+        btn_remote_frame = ctk.CTkFrame(remote_frame, fg_color="transparent")
+        btn_remote_frame.grid(row=6, column=0, columnspan=2, pady=20)
+        
+        ctk.CTkButton(btn_remote_frame, text="Salvar Aba Remota", command=self.save_remote_only, fg_color="#5cb85c", hover_color="#4cae4c", width=140).pack(side="left", padx=5)
+        ctk.CTkButton(btn_remote_frame, text="Enviar Teste", command=self.test_remote_connection, fg_color="#f0ad4e", hover_color="#eea236", width=140).pack(side="left", padx=5)
+
         self.status_label = ctk.CTkLabel(self, text="Status: Verificando...", text_color="#333333", font=ctk.CTkFont(weight="bold"))
-        self.status_label.pack(pady=5)
+        self.status_label.pack(pady=(5, 0))
 
         # Footer: Informações do Desenvolvedor
         footer_label = ctk.CTkLabel(
             self, 
-            text="Desenvolvedor: Wilquer Oliveira  |  Sugestões / Opinião: wilqueroliveira5@gmail.com",
+            text="Desenvolvido por Wilquer Santos  |  E-mail de contato: syndatawilquer@gmail.com",
             text_color="#1f538d",
             font=ctk.CTkFont(size=12, weight="bold")
         )
-        footer_label.pack(side="bottom", pady=(20, 10))
+        footer_label.pack(pady=(0, 10))
 
     def browse_db(self):
         filename = filedialog.askopenfilename(title="Selecione o Banco de Dados", filetypes=[("Firebird DB", "*.fdb"), ("Todos os Arquivos", "*.*")])
@@ -250,7 +308,25 @@ class BackupApp(ctk.CTk):
         if filename:
             self.gbak_path_var.set(filename)
 
+    def validate_paths(self):
+        if not self.db_path_var.get().strip():
+            messagebox.showwarning("Aviso", "Por favor, preencha o Caminho do Banco de Dados (.fdb).")
+            return False
+        if not self.dest_path_var.get().strip():
+            messagebox.showwarning("Aviso", "Por favor, preencha o Destino do Backup.")
+            return False
+        if not self.gbak_path_var.get().strip():
+            messagebox.showwarning("Aviso", "Por favor, preencha o Caminho do gbak.exe.")
+            return False
+        if not str(self.retention_days_var.get()).strip():
+            messagebox.showwarning("Aviso", "Por favor, informe a quantidade de dias para reter os backups.")
+            return False
+        return True
+
     def validate_selections(self):
+        if not self.validate_paths():
+            return False
+
         has_day = any(var.get() for var in self.day_vars.values())
         has_time = any(var.get() for var in self.time_vars.values())
         
@@ -266,6 +342,7 @@ class BackupApp(ctk.CTk):
         if not self.validate_selections():
             return
         self.save_config()
+        log("Configurações salvas (sem iniciar serviço).", "INFO")
         messagebox.showinfo("Sucesso", "Configurações salvas com sucesso!")
 
     def save_and_apply(self):
@@ -275,11 +352,42 @@ class BackupApp(ctk.CTk):
         self.save_config()
         self.apply_windows_schedules()
         self.check_service_status()
+        log("Configurações salvas e serviço de backup iniciado.", "INFO")
         messagebox.showinfo("Sucesso", "Serviço de backup iniciado com sucesso no Windows!")
 
     def stop_service(self):
         self.remove_windows_schedules(show_msg=True)
         self.check_service_status()
+        log("Serviço de backup agendado foi parado pelo usuário.", "INFO")
+
+    def save_remote_only(self):
+        self.save_config()
+        log("Configurações da aba Envio Remoto salvas (isoladamente).", "INFO")
+        messagebox.showinfo("Sucesso", "Configurações de envio remoto salvas!")
+
+    def test_remote_connection(self):
+        self.save_remote_only()
+        from remote_sender import test_connection
+        
+        self.update_status("Testando conexão remota...", "#cc7a00")
+        self.update()
+        
+        def run_test():
+            success, msg = test_connection(
+                self.remote_protocol_var.get(),
+                self.remote_host_var.get(),
+                self.remote_user_var.get(),
+                self.remote_pass_var.get()
+            )
+            if success:
+                self.update_status("Teste Remoto Concluído", "#008000")
+                messagebox.showinfo("Teste de Conexão", msg)
+            else:
+                self.update_status("Erro no Teste Remoto", "#cc0000")
+                messagebox.showerror("Erro de Conexão", msg)
+                
+        import threading
+        threading.Thread(target=run_test, daemon=True).start()
 
     def check_service_status(self):
         startupinfo = None
@@ -328,6 +436,9 @@ class BackupApp(ctk.CTk):
         self.status_label.configure(text=f"Status: {text}", text_color=color)
 
     def run_manual_backup(self):
+        if not self.validate_paths():
+            return
+            
         self.update_status("Realizando backup, aguarde...", "#cc7a00") # Laranja escuro ao invés de amarelo
         self.update() # Força a interface a atualizar
         
@@ -335,11 +446,11 @@ class BackupApp(ctk.CTk):
         threading.Thread(target=self._backup_task, daemon=True).start()
 
     def _backup_task(self):
-        from dotenv import load_dotenv
-        import os
-        load_dotenv()
-        db_user = os.getenv("DB_USER", "SYSDBA")
-        db_pass = os.getenv("DB_PASS", "masterkey")
+        try:
+            db_user, db_pass = security.get_db_credentials()
+        except Exception:
+            db_user = "SYSDBA"
+            db_pass = "admin2517"
         
         try:
             retention = int(self.retention_days_var.get())
@@ -357,9 +468,11 @@ class BackupApp(ctk.CTk):
         
         if success:
             self.update_status(f"Backup concluído: {datetime.datetime.now().strftime('%H:%M:%S')}", "#008000") # Verde escuro
+            log(f"Backup manual concluído: {msg}", "SUCESSO")
             messagebox.showinfo("Sucesso", msg)
         else:
             self.update_status("Erro no backup", "#cc0000") # Vermelho escuro
+            log(f"Falha no backup manual: {msg}", "ERRO")
             messagebox.showerror("Erro", f"Falha ao realizar o backup:\n{msg}")
 
     def browse_restore_src(self):
@@ -373,28 +486,37 @@ class BackupApp(ctk.CTk):
             self.restore_dest_var.set(dirname)
 
     def run_manual_restore(self):
+        if not self.restore_src_var.get().strip():
+            messagebox.showwarning("Aviso", "Por favor, selecione o arquivo de origem para restauração.")
+            return
+
+        from tkinter import simpledialog
+        password = simpledialog.askstring("Segurança", "Digite a senha para restaurar:", show='*')
+        if password != "102034":
+            if password is not None:
+                messagebox.showerror("Erro", "Senha incorreta!")
+            return
+
         self.update_status("Realizando restauração, aguarde...", "#cc7a00")
         self.update()
+        log(f"Restauração manual iniciada. Origem: {self.restore_src_var.get()}", "INFO")
         threading.Thread(target=self._restore_task, daemon=True).start()
 
     def _restore_task(self):
-        import base64
-        import os
-        from pathlib import Path
-        
-        db_user = base64.b64decode("U1lTREJB").decode()
-        db_pass = base64.b64decode("YWRtaW4yNTE3").decode()
+        try:
+            db_user, db_pass = security.get_db_credentials()
+        except Exception:
+            db_user = "SYSDBA"
+            db_pass = "admin2517"
 
         src_path = self.restore_src_var.get()
-        dest_dir = self.restore_dest_var.get()
+        
+        db_path = self.db_path_var.get()
+        dest_dir = os.path.dirname(db_path) if db_path else "C:\\SyndPonto\\BD"
         
         final_dest_fdb = ""
         if src_path and dest_dir:
-            base_name = Path(src_path).stem
-            if "_backup" in base_name:
-                base_name = base_name.split("_backup")[0]
-            
-            final_dest_fdb = os.path.join(dest_dir, f"{base_name}_restaurado.fdb")
+            final_dest_fdb = os.path.join(dest_dir, "SYNDPONTO.FDB")
 
         success, msg = perform_restore(
             src_path,
@@ -406,10 +528,12 @@ class BackupApp(ctk.CTk):
         
         if success:
             self.update_status(f"Restauração concluída: {datetime.datetime.now().strftime('%H:%M:%S')}", "#008000")
+            log(f"Restauração concluída: {msg}", "SUCESSO")
             messagebox.showinfo("Sucesso", msg)
         else:
             self.update_status("Erro na restauração", "#cc0000")
-            messagebox.showerror("Erro", f"Falha ao restaurar:\n{msg}")
+            log(f"Falha na restauração: {msg}", "ERRO")
+            messagebox.showerror("Erro", f"Falha ao realizar a restauração:\n{msg}")
 
     # --- Lógica do Agendador do Windows ---
     def apply_windows_schedules(self):
