@@ -29,8 +29,28 @@ class BackupApp(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("Automatize Backup")
-        self.geometry("580x710")
+        try:
+            import version
+            app_version = f" v{version.__version__}"
+        except ImportError:
+            app_version = ""
+            
+        self.title(f"Automatize Backup{app_version}")
+        
+        # Dimensões da janela
+        window_width = 580
+        window_height = 600
+        
+        # Obter a dimensão da tela
+        screen_width = self.winfo_screenwidth()
+        screen_height = self.winfo_screenheight()
+        
+        # Calcular posição x e y para o centro da tela
+        center_x = int(screen_width / 2 - window_width / 2)
+        center_y = int(screen_height / 2 - window_height / 2)
+        
+        # Definir a geometria com tamanho e posição centralizada
+        self.geometry(f"{window_width}x{window_height}+{center_x}+{center_y}")
         self.resizable(False, False)
 
         # Configurar o ícone
@@ -53,9 +73,6 @@ class BackupApp(ctk.CTk):
         self.dest_path_var = ctk.StringVar(value=self.config.get("dest_path", ""))
         self.gbak_path_var = ctk.StringVar(value=config_gbak)
         
-        # Variáveis de Envio Remoto
-        self.remote_enable_var = ctk.BooleanVar(value=self.config.get("remote_enable", "False") == "True")
-        self.remote_protocol_var = ctk.StringVar(value=self.config.get("remote_protocol", "SMTP (E-mail)"))
         self.remote_host_var = ctk.StringVar(value=self.config.get("remote_host", "smtp.gmail.com"))
         self.remote_user_var = ctk.StringVar(value=self.config.get("remote_user", ""))
         from remote_sender import unobscure_password
@@ -120,8 +137,8 @@ class BackupApp(ctk.CTk):
             "selected_days": ",".join([d for d, var in self.day_vars.items() if var.get()]),
             "selected_times": ",".join([t for t, var in self.time_vars.items() if var.get()]),
             "retention_days": str(retention),
-            "remote_enable": str(self.remote_enable_var.get()),
-            "remote_protocol": self.remote_protocol_var.get(),
+            "remote_enable": "True",
+            "remote_protocol": "SMTP (E-mail)",
             "remote_host": self.remote_host_var.get(),
             "remote_user": self.remote_user_var.get(),
             "remote_pass": obscure_password(self.remote_pass_var.get()),
@@ -139,7 +156,7 @@ class BackupApp(ctk.CTk):
     def setup_ui(self):
         # Título
         title_label = ctk.CTkLabel(self, text="Automatize Backup", font=ctk.CTkFont(size=22, weight="bold"))
-        title_label.pack(pady=(15, 5))
+        title_label.pack(pady=(5, 5))
 
         # Tabview
         self.tabview = ctk.CTkTabview(self, width=540)
@@ -169,7 +186,7 @@ class BackupApp(ctk.CTk):
         ctk.CTkButton(paths_frame, text="Procurar", width=70, height=28, command=self.browse_gbak).grid(row=2, column=2, padx=5, pady=3)
 
         # Divisor
-        ctk.CTkFrame(frame, height=2, fg_color="#d3d3d3").pack(fill="x", padx=15, pady=10)
+        ctk.CTkFrame(frame, height=2, fg_color="#d3d3d3").pack(fill="x", padx=15, pady=5)
 
         # 5. Agendamento (Dias e Horários)
         schedule_frame = ctk.CTkFrame(frame, fg_color="transparent")
@@ -179,22 +196,22 @@ class BackupApp(ctk.CTk):
         left_frame = ctk.CTkFrame(schedule_frame, fg_color="#f0f4f8", corner_radius=8)
         left_frame.pack(side="left", fill="y", padx=(0, 10))
         
-        ctk.CTkLabel(left_frame, text="DIAS DA SEMANA", font=ctk.CTkFont(weight="bold", size=12), text_color="#666666").pack(pady=(10, 5), padx=10, anchor="w")
+        ctk.CTkLabel(left_frame, text="DIAS DA SEMANA", font=ctk.CTkFont(weight="bold", size=12), text_color="#666666").pack(pady=(5, 2), padx=10, anchor="w")
 
         self.day_checkboxes = []
         for day in self.day_names:
             cb = ctk.CTkCheckBox(left_frame, text=day, variable=self.day_vars[day], checkbox_width=16, checkbox_height=16)
-            cb.pack(anchor="w", pady=3, padx=15)
+            cb.pack(anchor="w", pady=1, padx=15)
             self.day_checkboxes.append(cb)
 
         # Direita: Horários
         right_frame = ctk.CTkFrame(schedule_frame, fg_color="#f0f4f8", corner_radius=8)
         right_frame.pack(side="left", fill="both", expand=True)
 
-        ctk.CTkLabel(right_frame, text="HORÁRIOS", font=ctk.CTkFont(weight="bold", size=12), text_color="#666666").pack(pady=(10, 5), padx=10, anchor="w")
+        ctk.CTkLabel(right_frame, text="HORÁRIOS", font=ctk.CTkFont(weight="bold", size=12), text_color="#666666").pack(pady=(5, 2), padx=10, anchor="w")
 
         time_grid = ctk.CTkFrame(right_frame, fg_color="transparent")
-        time_grid.pack(fill="both", expand=True, padx=5, pady=(0, 10))
+        time_grid.pack(fill="both", expand=True, padx=5, pady=(0, 5))
 
         self.time_checkboxes = []
         for i in range(24):
@@ -202,11 +219,11 @@ class BackupApp(ctk.CTk):
             col = i // 6
             row = i % 6
             cb = ctk.CTkCheckBox(time_grid, text=time_str, variable=self.time_vars[time_str], width=60, checkbox_width=16, checkbox_height=16)
-            cb.grid(row=row, column=col, padx=8, pady=3, sticky="w")
+            cb.grid(row=row, column=col, padx=8, pady=1, sticky="w")
             self.time_checkboxes.append(cb)
 
         # Divisor
-        ctk.CTkFrame(frame, height=2, fg_color="#d3d3d3").pack(fill="x", padx=15, pady=10)
+        ctk.CTkFrame(frame, height=2, fg_color="#d3d3d3").pack(fill="x", padx=15, pady=5)
 
         # Grupo Configurações & Status
         config_frame = ctk.CTkFrame(frame, fg_color="transparent")
@@ -233,10 +250,10 @@ class BackupApp(ctk.CTk):
 
         # Botões de Ação
         btn_frame = ctk.CTkFrame(frame, fg_color="transparent")
-        btn_frame.pack(pady=(15, 5))
+        btn_frame.pack(pady=(5, 5))
 
         self.run_btn = ctk.CTkButton(btn_frame, text="Fazer Backup Agora", width=250, height=35, command=self.run_manual_backup)
-        self.run_btn.pack(pady=10)
+        self.run_btn.pack(pady=5)
         
         # --- Aba Restauração ---
         restore_frame = self.tabview.tab("Restauração")
@@ -258,25 +275,20 @@ class BackupApp(ctk.CTk):
         # --- Aba Envio Remoto ---
         remote_frame = self.tabview.tab("Envio Remoto")
         
-        ctk.CTkCheckBox(remote_frame, text="Habilitar envio automático após o backup", variable=self.remote_enable_var).grid(row=0, column=0, columnspan=2, padx=10, pady=10, sticky="w")
+        ctk.CTkLabel(remote_frame, text="Servidor SMTP (Gmail, etc):").grid(row=0, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkEntry(remote_frame, textvariable=self.remote_host_var, width=250).grid(row=0, column=1, padx=10, pady=5, sticky="w")
         
-        ctk.CTkLabel(remote_frame, text="Protocolo:").grid(row=1, column=0, padx=10, pady=5, sticky="w")
-        ctk.CTkOptionMenu(remote_frame, variable=self.remote_protocol_var, values=["SMTP (E-mail)", "FTP"]).grid(row=1, column=1, padx=10, pady=5, sticky="w")
+        ctk.CTkLabel(remote_frame, text="E-mail Remetente/Destino:").grid(row=1, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkEntry(remote_frame, textvariable=self.remote_user_var, width=250).grid(row=1, column=1, padx=10, pady=5, sticky="w")
         
-        ctk.CTkLabel(remote_frame, text="Servidor (Host):").grid(row=2, column=0, padx=10, pady=5, sticky="w")
-        ctk.CTkEntry(remote_frame, textvariable=self.remote_host_var, width=250).grid(row=2, column=1, padx=10, pady=5, sticky="w")
+        ctk.CTkLabel(remote_frame, text="Senha do App (E-mail):").grid(row=2, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkEntry(remote_frame, textvariable=self.remote_pass_var, width=250, show="*").grid(row=2, column=1, padx=10, pady=5, sticky="w")
         
-        ctk.CTkLabel(remote_frame, text="E-mail / Usuário:").grid(row=3, column=0, padx=10, pady=5, sticky="w")
-        ctk.CTkEntry(remote_frame, textvariable=self.remote_user_var, width=250).grid(row=3, column=1, padx=10, pady=5, sticky="w")
-        
-        ctk.CTkLabel(remote_frame, text="Senha do App / FTP:").grid(row=4, column=0, padx=10, pady=5, sticky="w")
-        ctk.CTkEntry(remote_frame, textvariable=self.remote_pass_var, width=250, show="*").grid(row=4, column=1, padx=10, pady=5, sticky="w")
-        
-        ctk.CTkLabel(remote_frame, text="Dividir Arquivo:").grid(row=5, column=0, padx=10, pady=5, sticky="w")
-        ctk.CTkOptionMenu(remote_frame, variable=self.remote_split_var, values=["Único (Não dividir)", "Partes de 5 MB", "Partes de 10 MB", "Partes de 20 MB"]).grid(row=5, column=1, padx=10, pady=5, sticky="w")
+        ctk.CTkLabel(remote_frame, text="Dividir Arquivo:").grid(row=3, column=0, padx=10, pady=5, sticky="w")
+        ctk.CTkOptionMenu(remote_frame, variable=self.remote_split_var, values=["Único (Não dividir)", "Partes de 5 MB", "Partes de 10 MB", "Partes de 20 MB"]).grid(row=3, column=1, padx=10, pady=5, sticky="w")
         
         btn_remote_frame = ctk.CTkFrame(remote_frame, fg_color="transparent")
-        btn_remote_frame.grid(row=6, column=0, columnspan=2, pady=20)
+        btn_remote_frame.grid(row=4, column=0, columnspan=2, pady=20)
         
         ctk.CTkButton(btn_remote_frame, text="Salvar Aba Remota", command=self.save_remote_only, fg_color="#5cb85c", hover_color="#4cae4c", width=140).pack(side="left", padx=5)
         ctk.CTkButton(btn_remote_frame, text="Enviar Teste", command=self.test_remote_connection, fg_color="#f0ad4e", hover_color="#eea236", width=140).pack(side="left", padx=5)
@@ -291,7 +303,7 @@ class BackupApp(ctk.CTk):
             text_color="#1f538d",
             font=ctk.CTkFont(size=12, weight="bold")
         )
-        footer_label.pack(pady=(0, 10))
+        footer_label.pack(pady=(0, 5))
 
     def browse_db(self):
         filename = filedialog.askopenfilename(title="Selecione o Banco de Dados", filetypes=[("Firebird DB", "*.fdb"), ("Todos os Arquivos", "*.*")])
@@ -374,7 +386,7 @@ class BackupApp(ctk.CTk):
         
         def run_test():
             success, msg = test_connection(
-                self.remote_protocol_var.get(),
+                "SMTP (E-mail)",
                 self.remote_host_var.get(),
                 self.remote_user_var.get(),
                 self.remote_pass_var.get()
@@ -389,6 +401,18 @@ class BackupApp(ctk.CTk):
         import threading
         threading.Thread(target=run_test, daemon=True).start()
 
+    def get_task_prefix(self):
+        import re
+        import os
+        
+        # Baseia o nome do serviço na pasta ONDE O EXECUTÁVEL está, e não na pasta do banco.
+        # Isso garante que se você tiver executáveis em pastas diferentes, eles serão sessões 100% isoladas.
+        app_dir = get_app_dir()
+        folder_name = os.path.basename(app_dir)
+        
+        prefix = re.sub(r'[^a-zA-Z0-9_]', '', folder_name)
+        return prefix if prefix else "FirebirdBackup"
+
     def check_service_status(self):
         startupinfo = None
         if os.name == 'nt':
@@ -396,7 +420,8 @@ class BackupApp(ctk.CTk):
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             
         active = False
-        task_names = [f"FirebirdBackup_{i:02d}00" for i in range(24)] + ["FirebirdBackup_1", "FirebirdBackup_2", "FirebirdBackup_3"]
+        prefix = self.get_task_prefix()
+        task_names = [f"{prefix}_{i:02d}00" for i in range(24)] + [f"{prefix}_1", f"{prefix}_2", f"{prefix}_3"]
         for task_name in task_names:
             cmd = ["schtasks", "/query", "/tn", task_name]
             try:
@@ -490,8 +515,46 @@ class BackupApp(ctk.CTk):
             messagebox.showwarning("Aviso", "Por favor, selecione o arquivo de origem para restauração.")
             return
 
-        from tkinter import simpledialog
-        password = simpledialog.askstring("Segurança", "Digite a senha para restaurar:", show='*')
+        class PasswordDialog(ctk.CTkToplevel):
+            def __init__(self, master, title="Segurança", text="Digite a senha para restaurar:"):
+                super().__init__(master)
+                self.title(title)
+                self.geometry("350x180")
+                self.resizable(False, False)
+                self.attributes("-topmost", True)
+                
+                # Centralizar
+                self.update_idletasks()
+                x = master.winfo_x() + (master.winfo_width() // 2) - 175
+                y = master.winfo_y() + (master.winfo_height() // 2) - 90
+                self.geometry(f"+{x}+{y}")
+                
+                self.password = None
+                
+                self.label = ctk.CTkLabel(self, text=text, font=ctk.CTkFont(weight="bold", size=14))
+                self.label.pack(pady=(20, 10))
+                
+                self.entry = ctk.CTkEntry(self, show="*", width=250, height=35)
+                self.entry.pack(pady=5)
+                self.entry.bind("<Return>", self.on_ok)
+                
+                self.btn = ctk.CTkButton(self, text="Confirmar", command=self.on_ok, width=150, height=35, fg_color="#d9534f", hover_color="#c9302c")
+                self.btn.pack(pady=(15, 10))
+                
+                self.entry.focus_set()
+                self.transient(master)
+                self.grab_set()
+                self.wait_window(self)
+                
+            def on_ok(self, event=None):
+                self.password = self.entry.get()
+                self.destroy()
+                
+            def get_input(self):
+                return self.password
+
+        dialog = PasswordDialog(self)
+        password = dialog.get_input()
         if password != "102034":
             if password is not None:
                 messagebox.showerror("Erro", "Senha incorreta!")
@@ -573,10 +636,11 @@ class BackupApp(ctk.CTk):
             # O comando que o Windows vai rodar
             run_command = f'"{pythonw_exe}" "{script_path}"'
 
+        prefix = self.get_task_prefix()
         count = 0
         for t in selected_times:
             if t and len(t) == 5 and ":" in t:
-                task_name = f"FirebirdBackup_{t.replace(':', '')}"
+                task_name = f"{prefix}_{t.replace(':', '')}"
                 
                 cmd = [
                     "schtasks", "/create",
@@ -585,6 +649,7 @@ class BackupApp(ctk.CTk):
                     "/sc", "weekly",
                     "/d", days_str,
                     "/st", t,
+                    "/ru", "SYSTEM",
                     "/f"
                 ]
                 
@@ -598,6 +663,12 @@ class BackupApp(ctk.CTk):
                 if result.returncode == 0:
                     count += 1
                 else:
+                    error_msg = result.stderr.lower()
+                    if "acesso negado" in error_msg or "access is denied" in error_msg:
+                        messagebox.showerror("Acesso Negado", "Para agendar o backup para todos os usuários do Windows (SYSTEM), você precisa abrir este programa como Administrador.\n\nClique com o botão direito no executável e escolha 'Executar como administrador'.")
+                        # Remover as tarefas que possam ter sido criadas antes de falhar
+                        self.remove_windows_schedules(show_msg=False)
+                        return
                     print(f"Erro ao agendar {task_name}: {result.stderr}")
                     
         print(f"{count} tarefas agendadas no Windows.")
@@ -608,13 +679,14 @@ class BackupApp(ctk.CTk):
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             
-        task_names = [f"FirebirdBackup_{i:02d}00" for i in range(24)] + ["FirebirdBackup_1", "FirebirdBackup_2", "FirebirdBackup_3"]
+        prefix = self.get_task_prefix()
+        task_names = [f"{prefix}_{i:02d}00" for i in range(24)] + [f"{prefix}_1", f"{prefix}_2", f"{prefix}_3"]
         for task_name in task_names:
             cmd = ["schtasks", "/delete", "/tn", task_name, "/f"]
             subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, startupinfo=startupinfo)
             
         if show_msg:
-            messagebox.showinfo("Serviço Parado", "Serviço de backup parado.")
+            messagebox.showinfo("Serviço Parado", f"Serviço de backup ({prefix}) parado.")
 
     def destroy(self):
         super().destroy()
@@ -624,5 +696,26 @@ if __name__ == "__main__":
         import background_job
         background_job.main()
     else:
+        import ctypes
+        import tkinter as tk
+        from tkinter import messagebox
+
+        def is_admin():
+            try:
+                return ctypes.windll.shell32.IsUserAnAdmin()
+            except:
+                return False
+
+        if not is_admin():
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror(
+                "Acesso Negado",
+                "O acesso de Administrador é necessário.\n\n"
+                "Por favor, clique com o botão direito no executável e selecione 'Executar como administrador'."
+            )
+            root.destroy()
+            sys.exit(1)
+
         app = BackupApp()
         app.mainloop()

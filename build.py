@@ -64,6 +64,33 @@ def main():
     with open("security.py", "w", encoding="utf-8") as f:
         f.write(template)
 
+    # --- Controle de Versão ---
+    version_file = "version.txt"
+    if not os.path.exists(version_file):
+        with open(version_file, "w", encoding="utf-8") as vf:
+            vf.write("1.0.0")
+            
+    with open(version_file, "r", encoding="utf-8") as vf:
+        current_version = vf.read().strip()
+        
+    parts = current_version.split(".")
+    if len(parts) == 3:
+        # Incrementa o patch (último número)
+        parts[2] = str(int(parts[2]) + 1)
+        new_version = ".".join(parts)
+    else:
+        new_version = "1.0.1"
+        
+    with open(version_file, "w", encoding="utf-8") as vf:
+        vf.write(new_version)
+        
+    # Gera o arquivo version.py para o main.py importar
+    with open("version.py", "w", encoding="utf-8") as vf:
+        vf.write(f'__version__ = "{new_version}"\n')
+        
+    print(f"Versão atualizada para: {new_version}")
+    # ---------------------------
+
     print(f"Iniciando compilação pelo PyInstaller (Modo: {'PRO' if is_pro else 'BASIC'})...")
     
     # Opcional: Modificar o .spec se necessário. Vamos rodar um comando direto.

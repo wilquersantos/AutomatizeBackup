@@ -78,25 +78,7 @@ def send_via_smtp(parts, host, user, password, original_filename):
         log(f"Erro no envio SMTP: {e}", "ERRO")
         return False, f"Erro SMTP: {e}"
 
-def send_via_ftp(parts, host, user, password):
-    log(f"Iniciando envio por FTP para {host} (Usuário: {user})", "INFO")
-    total = len(parts)
-    try:
-        ftp = ftplib.FTP(host)
-        ftp.login(user, password)
-        
-        for idx, part_path in enumerate(parts, 1):
-            part_name = os.path.basename(part_path)
-            with open(part_path, 'rb') as f:
-                ftp.storbinary(f'STOR {part_name}', f)
-            log(f"Parte {idx}/{total} enviada com sucesso por FTP.", "INFO")
-            
-        ftp.quit()
-        log("Envio FTP concluído com sucesso.", "SUCESSO")
-        return True, "Enviado por FTP com sucesso."
-    except Exception as e:
-        log(f"Erro no envio FTP: {e}", "ERRO")
-        return False, f"Erro FTP: {e}"
+
 
 def process_remote_send(filepath, protocol, host, user, password, split_option):
     if not os.path.exists(filepath):
@@ -118,8 +100,6 @@ def process_remote_send(filepath, protocol, host, user, password, split_option):
     
     if protocol == "SMTP (E-mail)":
         return send_via_smtp(parts, host, user, password, original_filename)
-    elif protocol == "FTP":
-        return send_via_ftp(parts, host, user, password)
     else:
         return False, "Protocolo desconhecido."
 
@@ -141,12 +121,36 @@ def test_connection(protocol, host, user, password):
             return True, "E-mail de teste enviado com sucesso! Verifique sua caixa de entrada."
         except Exception as e:
             return False, f"Erro ao testar SMTP:\n{e}"
-    elif protocol == "FTP":
-        try:
-            ftp = ftplib.FTP(host)
-            ftp.login(user, password)
-            ftp.quit()
-            return True, "Conexão FTP estabelecida com sucesso!"
-        except Exception as e:
-            return False, f"Erro ao testar FTP:\n{e}"
     return False, "Protocolo inválido."
+
+def send_alert_email(host, user, password, error_msg):
+    log(f"Iniciando envio de alerta de erro por E-mail para {user}", "INFO")
+    try:
+        server = smtplib.SMTP(host, 587)
+        server.starttls()
+        server.login(user, password)
+        
+        msg = EmailMessage()
+        msg['Subject'] = "[Aviso do Sistema] Verificação de Rotina Necessária"
+        msg['From'] = user
+        msg['To'] = user
+        
+        corpo = (
+            "Olá,\n\n"
+            "O sistema automático de rotina de banco de dados encontrou uma situação que "
+            "precisa de uma verificação rápida. Não é motivo para grande alarde, mas "
+            "solicitamos que você entre em contato com o suporte do sistema assim que possível "
+            "para que possamos conferir se está tudo certinho.\n\n"
+            "Atenciosamente,\n"
+            "Sistema Automatize Backup"
+        )
+        msg.set_content(corpo)
+        
+        server.send_message(msg)
+        server.quit()
+        log("E-mail de alerta enviado com sucesso.", "SUCESSO")
+        return True, "Alerta enviado."
+    except Exception as e:
+        log(f"Erro ao enviar alerta por e-mail: {e}", "ERRO")
+        return False, str(e)
+

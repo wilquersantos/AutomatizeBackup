@@ -4,6 +4,7 @@ import sys
 import datetime
 from backup_manager import perform_backup
 try:
+    # pyrefly: ignore [missing-import]
     import security
 except ImportError:
     pass
@@ -56,6 +57,21 @@ def main():
         log(f"Backup concluído: {msg}", "SUCESSO")
     else:
         log(f"Falha ao realizar backup: {msg}", "ERRO")
+        
+        # Se a opção remota estiver configurada com um usuário, tenta enviar um alerta por e-mail para o cliente
+        remote_user = config.get("remote_user", "").strip()
+        
+        if remote_user != "":
+            try:
+                from remote_sender import send_alert_email, unobscure_password
+                
+                remote_host = config.get("remote_host", "smtp.gmail.com")
+                enc_pass = config.get("remote_pass", "")
+                remote_pass = unobscure_password(enc_pass)
+                
+                send_alert_email(remote_host, remote_user, remote_pass, msg)
+            except Exception as e_alert:
+                log(f"Falha ao tentar enviar e-mail de alerta de erro: {e_alert}", "ERRO")
 
 if __name__ == "__main__":
     main()

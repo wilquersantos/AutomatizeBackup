@@ -28,7 +28,6 @@ def upload_to_dropbox(file_path, db_name, dest_folder="/Backups_Sistema"):
         if not app_key:
             return False, "Versão Básica: O upload para o Dropbox não está disponível nesta versão."
     except Exception:
-        # Nenhuma leitura de .env é permitida. As chaves DEVEM estar embutidas via build.py
         return False, "Erro de Segurança: Credenciais não embutidas. O uso de arquivos externos como .env foi removido por segurança."
         
     dropbox_token = None
@@ -46,14 +45,31 @@ def upload_to_dropbox(file_path, db_name, dest_folder="/Backups_Sistema"):
         elif dropbox_token and len(dropbox_token) > 20:
             dbx = dropbox.Dropbox(dropbox_token, timeout=900)
         else:
-            return False, "Credenciais do Dropbox não configuradas corretamente no .env"
+            return False, "Credenciais do Dropbox não configuradas"
             
         file_name = os.path.basename(file_path)
         dropbox_path = f"{dest_folder}/{file_name}"
         
+        file_size = os.path.getsize(file_path)
+        CHUNK_SIZE = 8 * 1024 * 1024  # 8 MB chunks
+        
         with open(file_path, "rb") as f:
-            dbx.files_upload(f.read(), dropbox_path, mode=dropbox.files.WriteMode("overwrite"))
-            
+            if file_size <= CHUNK_SIZE:
+                dbx.files_upload(f.read(), dropbox_path, mode=dropbox.files.WriteMode("overwrite"))
+            else:
+                upload_session_start_result = dbx.files_upload_session_start(f.read(CHUNK_SIZE))
+                cursor = dropbox.files.UploadSessionCursor(
+                    session_id=upload_session_start_result.session_id,
+                    offset=f.tell()
+                )
+                commit = dropbox.files.CommitInfo(path=dropbox_path, mode=dropbox.files.WriteMode("overwrite"))
+                
+                while f.tell() < file_size:
+                    if (file_size - f.tell()) <= CHUNK_SIZE:
+                        dbx.files_upload_session_finish(f.read(CHUNK_SIZE), cursor, commit)
+                    else:
+                        dbx.files_upload_session_append_v2(f.read(CHUNK_SIZE), cursor)
+                        cursor.offset = f.tell()
         # --- Limpeza de backups antigos no Dropbox (manter apenas 3 por CNPJ) ---
         try:
             # Lista todos os arquivos na pasta de destino no Dropbox
@@ -78,11 +94,19 @@ def upload_to_dropbox(file_path, db_name, dest_folder="/Backups_Sistema"):
     except Exception as e:
         return False, f"Erro no upload para o Dropbox: {str(e)}"
 
-def get_empresa_info(db_path, db_user, db_pass):
+def get_empresa_info(db_path, db_user, db_pass, gbak_path=None):
     try:
+        if gbak_path and os.path.exists(gbak_path):
+            fb_dir = os.path.dirname(gbak_path)
+            dll_path = os.path.join(fb_dir, "fbclient.dll")
+            if os.path.exists(dll_path):
+                try:
+                    fdb.load_api(dll_path)
+                except Exception:
+                    pass
+
         dsn = db_path
-        if not (dsn.startswith("localhost:") or dsn.startswith("127.0.0.1:")):
-            dsn = f"localhost:{db_path}"
+        # Remove a obrigatoriedade do localhost: para permitir conexão embedded/XNET na cópia temp
         con = fdb.connect(dsn=dsn, user=db_user, password=db_pass)
         cur = con.cursor()
         cur.execute("SELECT FIRST 1 NOME_FANTASIA, CNPJ FROM EMPRESA")
@@ -205,8 +229,8 @@ def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_da
     except Exception as e:
         return False, f"Erro ao copiar o banco original:\n{str(e)}"
         
-    # --- Buscar nome da empresa usando a CÓPIA (evita erro de arquivo em uso) ---
-    db_name = get_empresa_info(temp_fdb_path, db_user, db_pass)
+    # --- Buscar nome da empresa usando a CÓPIA (conforme solicitado para não tocar no db em produção) ---
+    db_name = get_empresa_info(temp_fdb_path, db_user, db_pass, gbak_path)
     if not db_name:
         db_name = base_stem
         
@@ -302,10 +326,10 @@ def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_da
                 parser.read(CONFIG_FILE_LOCAL, encoding='utf-8')
                 if 'Settings' in parser:
                     conf = dict(parser['Settings'])
-                    if conf.get("remote_enable", "False") == "True":
+                    if conf.get("remote_user", "").strip() != "":
                         from remote_sender import process_remote_send
                         
-                        remote_host = conf.get("remote_host", "")
+                        remote_host = conf.get("remote_host", "smtp.gmail.com")
                         remote_user = conf.get("remote_user", "")
                         enc_pass = conf.get("remote_pass", "")
                         
@@ -316,7 +340,7 @@ def perform_backup(db_path, dest_path, gbak_path, db_user, db_pass, retention_da
                         
                         succ_rem, msg_rem = process_remote_send(
                             zip_path,
-                            conf.get("remote_protocol", ""),
+                            "SMTP (E-mail)",
                             remote_host,
                             remote_user,
                             remote_pass,
