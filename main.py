@@ -64,12 +64,31 @@ class BackupApp(ctk.CTk):
 
         self.load_config()
 
+        app_dir = get_app_dir()
+        
+        # Se o aplicativo foi instalado dentro de uma subpasta "AutoBkp",
+        # a pasta raiz do sistema (onde ficam BD e firebird) é a pasta "pai" dele.
+        if os.path.basename(app_dir).lower() == "autobkp":
+            system_dir = os.path.dirname(app_dir)
+        else:
+            system_dir = app_dir
+        
+        # Caminhos dinâmicos baseados na pasta raiz do sistema
+        dynamic_db_path = os.path.join(system_dir, "BD", "SYNDPONTO.FDB")
+        dynamic_gbak_path = os.path.join(system_dir, "firebird", "Firebird-3.0.10_64", "gbak.exe")
+        
+        config_db = self.config.get("db_path", "")
+        if not config_db:
+            # Se não tem configuração ainda, força o uso do caminho dinâmico da instalação
+            config_db = dynamic_db_path
+
         config_gbak = self.config.get("gbak_path", "")
-        if not config_gbak or not os.path.exists(config_gbak):
-            config_gbak = find_gbak()
+        if not config_gbak:
+            # Se não tem configuração, usa o dinâmico
+            config_gbak = dynamic_gbak_path
 
         # --- Variáveis ---
-        self.db_path_var = ctk.StringVar(value=self.config.get("db_path", "C:\\SyndPonto\\BD\\SYNDPONTO.FDB"))
+        self.db_path_var = ctk.StringVar(value=config_db)
         self.dest_path_var = ctk.StringVar(value=self.config.get("dest_path", ""))
         self.gbak_path_var = ctk.StringVar(value=config_gbak)
         
